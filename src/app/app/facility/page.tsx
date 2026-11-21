@@ -95,7 +95,9 @@ export default function FacilityPage() {
     courtSchedules: (activity.courtSchedules ?? []).map((schedule) => ({
       startTime: schedule.startTime ?? "",
       endTime: schedule.endTime ?? "",
-      courts: (schedule.courts ?? []).filter((name): name is string => Boolean(name)),
+      courts: (schedule.courts ?? [])
+        .map((court) => (typeof court === "string" ? court : court?.name ?? ""))
+        .filter((name): name is string => Boolean(name)),
     })),
   }));
 

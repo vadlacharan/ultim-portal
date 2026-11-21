@@ -98,7 +98,10 @@ export async function updateFacilityAction(
             .map((schedule) => ({
               startTime: schedule.startTime,
               endTime: schedule.endTime,
-              courts: (schedule.courts ?? []).map((name) => name.trim()).filter(Boolean),
+              courts: (schedule.courts ?? [])
+                .map((name) => name.trim())
+                .filter(Boolean)
+                .map((name) => ({ name })),
             })),
         })),
         facilityImages: input.imageIds.map((id) => ({ facilityImage: id })),

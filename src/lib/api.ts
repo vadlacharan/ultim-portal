@@ -163,7 +163,7 @@ export type Tenant = {
               id?: string;
               startTime?: string | null;
               endTime?: string | null;
-              courts?: (string | null)[] | null;
+              courts?: ({ id?: string; name?: string | null } | string | null)[] | null;
             }[]
           | null;
       }[]
