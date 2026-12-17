@@ -34,7 +34,7 @@ export function AsyncAction({
    */
   icon?: ReactNode;
   variant?: ActionVariant;
-  size?: "sm" | "default" | "lg" | "icon";
+  size?: "sm" | "default" | "lg" | "icon" | "icon-sm";
   confirmText?: string;
   className?: string;
   disabled?: boolean;
