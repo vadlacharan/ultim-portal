@@ -10,14 +10,11 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Columns3,
-  PanelLeft,
+  Clock,
   RotateCcw,
-  Rows3,
   Search,
   SlidersHorizontal,
   X,
-  type LucideIcon,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -31,8 +28,6 @@ import {
 import { cn } from "@/lib/utils";
 import {
   SORT_OPTIONS,
-  STATUS_META,
-  VIEW_OPTIONS,
   parseSort,
   prettyDate,
   shiftDate,
@@ -41,18 +36,11 @@ import {
 import type {
   ActiveChip,
   ActiveChipKey,
-  BookingStatus,
-  BookingsView,
   FilterKey,
   FilterSectionDef,
+  SlotOption,
   SortKey,
 } from "./types";
-
-const VIEW_ICONS: Record<BookingsView, LucideIcon> = {
-  sheet: Rows3,
-  desk: PanelLeft,
-  board: Columns3,
-};
 
 export function LoadingIndicator({ active }: { active: boolean }) {
   if (!active) return null;
@@ -64,37 +52,6 @@ export function LoadingIndicator({ active }: { active: boolean }) {
     >
       <div className="h-full w-1/3 animate-pulse rounded-full bg-primary" />
     </div>
-  );
-}
-
-export function StatusMark({
-  status,
-  className,
-  pulse = true,
-}: {
-  status: BookingStatus;
-  className?: string;
-  pulse?: boolean;
-}) {
-  const meta = STATUS_META[status];
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1.5 whitespace-nowrap text-[10px] font-extrabold uppercase tracking-[0.12em]",
-        meta.text,
-        className,
-      )}
-    >
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          meta.dot,
-          pulse && status === "in-gym" && "motion-safe:animate-pulse",
-        )}
-      />
-      {meta.label}
-    </span>
   );
 }
 
@@ -337,6 +294,108 @@ export function BookingsSearch({
           className="absolute right-2 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           <X className="size-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * On-board time-slot strip. Multi-select: each chip toggles membership in the
+ * `slot` URL filter. Today's finished slots are greyed out and cannot be
+ * picked; a slot already in the URL stays deselectable.
+ */
+export function SlotFilterRow({
+  slots,
+  onToggle,
+  onClear,
+  className,
+}: {
+  slots: SlotOption[];
+  onToggle: (value: string) => void;
+  onClear: () => void;
+  className?: string;
+}) {
+  if (slots.length === 0) return null;
+  const selectedCount = slots.filter((slot) => slot.selected).length;
+
+  return (
+    <div
+      role="group"
+      aria-label="Time slots — select one or more"
+      className={cn("flex flex-wrap items-center gap-1", className)}
+    >
+      <div
+        aria-hidden
+        className="mr-2 inline-flex h-8 shrink-0 items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em] text-muted-foreground"
+      >
+        <Clock className="size-3.5" />
+        <span>Time slots</span>
+        {selectedCount > 0 && (
+          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-md bg-primary px-1 text-[10px] font-extrabold tabular-nums text-primary-foreground">
+            {selectedCount}
+          </span>
+        )}
+      </div>
+
+      {slots.map((slot) => {
+        const locked = slot.completed && !slot.selected;
+        const countLabel = `${slot.count} ${slot.count === 1 ? "session" : "sessions"}`;
+        return (
+          <button
+            key={slot.value}
+            type="button"
+            aria-pressed={slot.selected}
+            aria-disabled={locked || undefined}
+            aria-label={`${slot.label}, ${countLabel}${slot.completed ? ", completed for today" : ""}`}
+            title={
+              locked
+                ? `${slot.label} — slot finished for today`
+                : `${slot.label} · ${countLabel}`
+            }
+            onClick={() => {
+              if (locked) return;
+              onToggle(slot.value);
+            }}
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-xs font-bold tabular-nums outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/40",
+              slot.selected
+                ? "border-primary bg-primary text-primary-foreground"
+                : locked
+                  ? "cursor-not-allowed border-border/60 bg-transparent text-muted-foreground/75"
+                  : "border-border bg-background/70 text-foreground/85 hover:border-primary/45 hover:bg-primary/10 hover:text-foreground",
+            )}
+          >
+            {slot.selected && <Check aria-hidden className="size-3 stroke-[3]" />}
+            <span className={cn(locked && "line-through decoration-muted-foreground/60")}>
+              {slot.label}
+            </span>
+            {slot.count > 0 && (
+              <span
+                className={cn(
+                  "inline-flex h-4 min-w-4 items-center justify-center rounded px-0.5 text-[10px] font-extrabold tabular-nums",
+                  slot.selected
+                    ? "bg-primary-foreground/15 text-primary-foreground"
+                    : locked
+                      ? "bg-secondary/60 text-muted-foreground"
+                      : "bg-secondary text-muted-foreground",
+                )}
+              >
+                {slot.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+
+      {selectedCount > 0 && (
+        <button
+          type="button"
+          onClick={onClear}
+          className="ml-auto inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-bold text-foreground underline decoration-border decoration-2 underline-offset-4 outline-none transition-colors hover:decoration-primary focus-visible:ring-3 focus-visible:ring-ring/40"
+        >
+          <RotateCcw aria-hidden className="size-3" />
+          Clear slots
         </button>
       )}
     </div>
@@ -651,49 +710,5 @@ export function ActiveFilters({
         Clear all
       </button>
     </div>
-  );
-}
-
-export function BookingsSwitcher({
-  view,
-  buildHref,
-  className,
-}: {
-  view: BookingsView;
-  buildHref: (patch?: Record<string, string | undefined>) => string;
-  className?: string;
-}) {
-  return (
-    <nav
-      aria-label="Bookings page layout"
-      className={cn(
-        "inline-flex items-center gap-0.5 rounded-xl border border-border bg-card p-1 shadow-[0_8px_24px_-20px_rgba(0,0,0,0.5)]",
-        className,
-      )}
-    >
-      {VIEW_OPTIONS.map((option) => {
-        const active = option.value === view;
-        const Icon = VIEW_ICONS[option.value];
-        return (
-          <Link
-            key={option.value}
-            href={buildHref({ view: option.value === "sheet" ? undefined : option.value })}
-            aria-label={option.label}
-            aria-current={active ? "page" : undefined}
-            title={option.hint}
-            className={cn(
-              "inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold transition-colors md:h-8",
-              active
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:bg-accent hover:text-foreground",
-            )}
-          >
-            <Icon className="size-3.5 shrink-0" />
-            <span className="hidden md:inline">{option.label}</span>
-            <span className="md:hidden">{option.short}</span>
-          </Link>
-        );
-      })}
-    </nav>
   );
 }

@@ -22,7 +22,7 @@ One shared ULTIM pass across discovery, membership credits, bookings, and QR gat
 
 - Used at reception desks and on tablets/laptops, in both the Arena dark theme and warm-paper light theme.
 - Days are Asia/Kolkata calendar days; bookings arrive from the member app with session date, start time, duration, court, activity, credits, QR pass, and check-in/out timestamps.
-- Staff switch days, plan, activity, status, and court; they search for a member, sort the list, check members in/out, cancel upcoming sessions, and open member profiles.
+- Staff switch days, plan, activity, status, and court; narrow the day by time slot with a multi-select slot strip right on the board (today's finished slots are greyed out); they search for a member, sort the list, check members in/out, cancel upcoming sessions, and open member profiles.
 - The portal is a client-only static export that calls the Payload REST API directly with the signed-in user's JWT.
 
 ## Capabilities and Constraints
@@ -30,9 +30,9 @@ One shared ULTIM pass across discovery, membership credits, bookings, and QR gat
 - Roles: `admin`, `partner`, `consultant`; members use the mobile app. Tenant scoping is mandatory for partner/consultant queries.
 - Gate verification is limited to the facility partner account; consultants and admins see a disabled "Partner only" state.
 - Cancelling an upcoming booking refunds its credits.
-- Filter state is URL-synced under `/app/bookings` (`date`, `plan`, `activity`, `status`, `court`), and new view preferences must remain linkable on the static host.
+- Filter state is URL-synced under `/app/bookings` (`date`, `plan`, `activity`, `status`, `court`, and comma-separated `slot` values for multi-select), and new view preferences must remain linkable on the static host.
 - No server runtime, route handlers, middleware, or server actions (`output: "export"`).
-- **Decided in this brief:** three complete redesign variants of the Bookings page, selectable in-product; the existing color scheme stays unchanged.
+- **Decided:** the Status board is the single Bookings layout (the Match sheet and Desk console variants were retired at the user's request). An on-board time-slot strip filters the lanes with multi-select chips; today's slots whose hour has finished are greyed out and cannot be selected, while past days stay fully filterable. The existing color scheme stays unchanged.
 
 ## Brand Commitments
 
@@ -42,7 +42,7 @@ One shared ULTIM pass across discovery, membership credits, bookings, and QR gat
 
 ## Evidence on Hand
 
-- Existing implementation: `src/app/app/bookings/page.tsx`, `src/components/portal/bookings-plan-filter.tsx`, `src/components/portal/bookings-date-picker.tsx`.
+- Existing implementation: `src/app/app/bookings/page.tsx`, `src/components/portal/bookings/*` (`board-variant.tsx`, `controls.tsx`, `use-bookings-url.ts`, `utils.ts`, `types.ts`, `booking-actions.tsx`, `bookings-skeleton.tsx`).
 - Repository guide: `AGENTS.md`; public product copy in `src/app/page.tsx`; README and backend test plan describe booking rules.
 - No production data or credentials are available to this delegated run; verification uses a local mock of the Payload responses with realistic synthetic data.
 

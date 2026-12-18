@@ -10,11 +10,9 @@ export type SortKey =
   | "activity-asc"
   | "status";
 
-export type BookingsView = "sheet" | "desk" | "board";
-
 export type FilterKey = "status" | "activity" | "court" | "plan";
 
-export type ActiveChipKey = FilterKey | "q";
+export type ActiveChipKey = FilterKey | "slot" | "q";
 
 export type BookingRow = {
   booking: BookingDoc;
@@ -36,14 +34,6 @@ export type BookingRow = {
   qrCode: string | null;
 };
 
-export type BookingSummary = {
-  total: number;
-  upcoming: number;
-  inFacility: number;
-  completed: number;
-  cancelled: number;
-};
-
 export type FilterOption = {
   value: string;
   label: string;
@@ -58,6 +48,20 @@ export type FilterSectionDef = {
   options: FilterOption[];
 };
 
+/** One chip in the on-board time slot strip (multi-select). */
+export type SlotOption = {
+  /** Normalised `HH:MM` start time, or `GYM_ALL_DAY`. */
+  value: string;
+  label: string;
+  /** Minutes since midnight (`-1` for all-day) — also the sort order. */
+  minutes: number;
+  /** Sessions in this slot under the other active filters. */
+  count: number;
+  /** Today's slots whose hour has already finished are greyed out. */
+  completed: boolean;
+  selected: boolean;
+};
+
 export type ActiveChip = {
   key: ActiveChipKey;
   label: string;
@@ -66,10 +70,13 @@ export type ActiveChip = {
 
 export type BookingsActions = {
   setFilter: (key: FilterKey, value: string) => void;
+  /** Adds or removes one slot from the multi-select time filter. */
+  toggleSlot: (value: string) => void;
+  clearSlots: () => void;
   setSort: (sort: SortKey) => void;
   setSearch: (query: string) => void;
   removeChip: (key: ActiveChipKey) => void;
-  /** Clears the four filter dimensions, leaving the search text alone. */
+  /** Clears the filter dimensions (including slots), leaving the search text alone. */
   clearFilters: () => void;
   /** Clears filters and search together. */
   clearAll: () => void;
@@ -78,13 +85,10 @@ export type BookingsActions = {
 
 export type BookingsModel = {
   rows: BookingRow[];
-  totalCount: number;
-  summary: BookingSummary;
-  statusCounts: Record<BookingStatus, number>;
+  slotOptions: SlotOption[];
   loading: boolean;
   dateISO: string;
   today: string;
-  view: BookingsView;
   sort: SortKey;
   q: string;
   isPartner: boolean;

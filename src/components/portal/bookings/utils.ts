@@ -1,9 +1,15 @@
-import type { BookingStatus, BookingsView, BookingRow, SortKey } from "./types";
+import type { BookingStatus, BookingRow, SlotOption, SortKey } from "./types";
 import { istDateString } from "@/lib/dates";
 import { formatTime12h, titleCase } from "@/lib/format";
-import type { BookingDoc, PayloadUser } from "@/lib/api";
+import type { BookingDoc, MembershipPlan, PayloadUser } from "@/lib/api";
 
 export const GYM_ALL_DAY = "GYM_ALL_DAY";
+
+/** Member app fallback slots when no plan configures `timeSlots`. */
+export const DEFAULT_BOOKABLE_SLOTS = ["05:00", "06:00", "07:00", "08:00", "17:00", "18:00"];
+
+/** Slots are hourly — a slot counts as finished once its hour is over. */
+const SLOT_LENGTH_MINUTES = 60;
 
 export const STATUS_ORDER: BookingStatus[] = ["upcoming", "in-gym", "completed", "cancelled"];
 
@@ -95,31 +101,16 @@ export const SORT_OPTIONS: {
   },
 ];
 
-export const VIEW_OPTIONS: {
-  value: BookingsView;
-  label: string;
-  short: string;
-  hint: string;
-}[] = [
-  { value: "sheet", label: "Match sheet", short: "Sheet", hint: "Ruled schedule grouped by time of day" },
-  { value: "desk", label: "Desk console", short: "Console", hint: "Sticky day rail with visible filters" },
-  { value: "board", label: "Status board", short: "Board", hint: "Four lanes arranged by booking status" },
-];
-
 const STATUS_VALUES = new Set<BookingStatus>(STATUS_ORDER);
-const SORT_VALUES = new Set<SortKey>(SORT_OPTIONS.map((option) => option.value));
-const VIEW_VALUES = new Set<BookingsView>(VIEW_OPTIONS.map((option) => option.value));
 
 export function parseStatus(value?: string | null): BookingStatus | undefined {
   return value && STATUS_VALUES.has(value as BookingStatus) ? (value as BookingStatus) : undefined;
 }
 
 export function parseSort(value?: string | null): SortKey {
-  return value && SORT_VALUES.has(value as SortKey) ? (value as SortKey) : "time-asc";
-}
-
-export function parseView(value?: string | null): BookingsView {
-  return value && VIEW_VALUES.has(value as BookingsView) ? (value as BookingsView) : "sheet";
+  return value && SORT_OPTIONS.some((option) => option.value === value)
+    ? (value as SortKey)
+    : "time-asc";
 }
 
 export function shiftDate(dateISO: string, days: number): string {
@@ -135,16 +126,6 @@ const dateFormatter = new Intl.DateTimeFormat("en-IN", {
   timeZone: "Asia/Kolkata",
 });
 
-const weekdayFormatter = new Intl.DateTimeFormat("en-IN", {
-  weekday: "long",
-  timeZone: "Asia/Kolkata",
-});
-
-const monthFormatter = new Intl.DateTimeFormat("en-IN", {
-  month: "long",
-  timeZone: "Asia/Kolkata",
-});
-
 export function shortDateLabel(dateISO: string): string {
   return dateFormatter.format(new Date(`${dateISO}T12:00:00+05:30`));
 }
@@ -157,29 +138,6 @@ export function prettyDate(dateISO: string): string {
   if (dateISO === tomorrow) return "Tomorrow";
   if (dateISO === yesterday) return "Yesterday";
   return shortDateLabel(dateISO);
-}
-
-export function dateBits(dateISO: string): {
-  day: string;
-  month: string;
-  year: string;
-  weekday: string;
-} {
-  const date = new Date(`${dateISO}T12:00:00+05:30`);
-  const day = new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    timeZone: "Asia/Kolkata",
-  }).format(date);
-  const year = new Intl.DateTimeFormat("en-IN", {
-    year: "numeric",
-    timeZone: "Asia/Kolkata",
-  }).format(date);
-  return {
-    day,
-    month: monthFormatter.format(date),
-    year,
-    weekday: weekdayFormatter.format(date),
-  };
 }
 
 export function timeToMinutes(sessionTime?: string | null): number {
@@ -331,30 +289,126 @@ export function countByStatus(rows: BookingRow[]): Record<BookingStatus, number>
   return counts;
 }
 
-export type DayPeriod = "all-day" | "morning" | "afternoon" | "evening";
+// ─── Time slots ──────────────────────────────────────────────────────────────
 
-export const PERIOD_LABEL: Record<DayPeriod, string> = {
-  "all-day": "All day",
-  morning: "Morning",
-  afternoon: "Afternoon",
-  evening: "Evening",
-};
-
-export function periodOf(row: BookingRow): DayPeriod {
-  if (row.sortMinutes < 0) return "all-day";
-  if (row.sortMinutes < 12 * 60) return "morning";
-  if (row.sortMinutes < 17 * 60) return "afternoon";
-  return "evening";
+/** Canonical slot value (`HH:MM` or `GYM_ALL_DAY`) from raw times and URL parts. */
+export function normalizeSlotValue(raw?: string | null): string | null {
+  const value = String(raw ?? "").trim().toUpperCase();
+  if (!value) return null;
+  if (value === GYM_ALL_DAY) return GYM_ALL_DAY;
+  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(value);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return null;
+  return `${String(hour).padStart(2, "0")}:${match[2]}`;
 }
 
-/** Groups consecutive rows by day period, preserving the active sort order. */
-export function groupByPeriod(rows: BookingRow[]): { period: DayPeriod; rows: BookingRow[] }[] {
-  const groups: { period: DayPeriod; rows: BookingRow[] }[] = [];
-  for (const row of rows) {
-    const period = periodOf(row);
-    const last = groups[groups.length - 1];
-    if (last && last.period === period) last.rows.push(row);
-    else groups.push({ period, rows: [row] });
+export function slotLabel(value: string): string {
+  if (value === GYM_ALL_DAY) return "All day";
+  return formatTime12h(value);
+}
+
+/** Reads the multi-select `slot` URL param (`06:00,07:00,GYM_ALL_DAY`). */
+export function parseSlotList(raw?: string | null): string[] {
+  if (!raw) return [];
+  const unique = new Set<string>();
+  for (const part of raw.split(",")) {
+    const value = normalizeSlotValue(part);
+    if (value) unique.add(value);
   }
-  return groups;
+  return Array.from(unique).sort((a, b) => timeToMinutes(a) - timeToMinutes(b));
+}
+
+/**
+ * Slots offered on the board: every slot configured on the facility's plans
+ * (or the member-app defaults when none are configured) plus any slot that has
+ * a booking on the day, sorted chronologically with all-day first.
+ */
+export function configuredSlotValues(plans: MembershipPlan[], bookings: BookingDoc[]): string[] {
+  const values = new Set<string>();
+  let hasPlanSlots = false;
+
+  for (const plan of plans) {
+    for (const slot of plan.timeSlots ?? []) {
+      const value = normalizeSlotValue(slot.slotStartTime);
+      if (value && value !== GYM_ALL_DAY) {
+        values.add(value);
+        hasPlanSlots = true;
+      }
+    }
+  }
+
+  if (!hasPlanSlots) {
+    for (const value of DEFAULT_BOOKABLE_SLOTS) values.add(value);
+  }
+
+  for (const booking of bookings) {
+    const value = normalizeSlotValue(booking.sessionTime);
+    if (value) values.add(value);
+  }
+
+  return Array.from(values).sort((a, b) => timeToMinutes(a) - timeToMinutes(b));
+}
+
+const istClockFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** Minutes since midnight in IST for the live clock. */
+export function istMinutesNow(date = new Date()): number {
+  const parts = istClockFormatter.formatToParts(date);
+  const hour = Number(parts.find((part) => part.type === "hour")?.value ?? 0);
+  const minute = Number(parts.find((part) => part.type === "minute")?.value ?? 0);
+  return hour * 60 + minute;
+}
+
+/**
+ * Only today's finished slots grey out; past days stay fully filterable so
+ * staff can review earlier sessions by slot.
+ */
+export function isSlotCompleted(
+  value: string,
+  dateISO: string,
+  today: string,
+  nowMinutes: number,
+): boolean {
+  if (value === GYM_ALL_DAY || dateISO !== today) return false;
+  const start = timeToMinutes(value);
+  return start >= 0 && start + SLOT_LENGTH_MINUTES <= nowMinutes;
+}
+
+export function filterRowsBySlots(rows: BookingRow[], slots: string[]): BookingRow[] {
+  if (slots.length === 0) return rows;
+  const wanted = new Set(slots);
+  return rows.filter((row) => {
+    const value = normalizeSlotValue(row.booking.sessionTime);
+    return value !== null && wanted.has(value);
+  });
+}
+
+export function buildSlotOptions(
+  values: string[],
+  rows: BookingRow[],
+  selected: string[],
+  context: { dateISO: string; today: string; nowMinutes: number },
+): SlotOption[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const value = normalizeSlotValue(row.booking.sessionTime);
+    if (!value) continue;
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  const selectedSet = new Set(selected);
+  return values.map((value) => ({
+    value,
+    label: slotLabel(value),
+    minutes: timeToMinutes(value),
+    count: counts.get(value) ?? 0,
+    completed: isSlotCompleted(value, context.dateISO, context.today, context.nowMinutes),
+    selected: selectedSet.has(value),
+  }));
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   BadgePercent,
@@ -10,17 +10,19 @@ import {
 } from "lucide-react";
 import { PageHeader } from "@/components/portal/page-header";
 import { BookingsBoardVariant } from "@/components/portal/bookings/board-variant";
-import { BookingsConsoleVariant } from "@/components/portal/bookings/console-variant";
-import { BookingsSwitcher } from "@/components/portal/bookings/controls";
-import { BookingsSheetVariant } from "@/components/portal/bookings/sheet-variant";
 import { BookingsSkeleton } from "@/components/portal/bookings/bookings-skeleton";
 import { useBookingsUrl } from "@/components/portal/bookings/use-bookings-url";
 import {
   STATUS_META,
   STATUS_ORDER,
   buildRow,
+  buildSlotOptions,
+  configuredSlotValues,
   countByStatus,
+  filterRowsBySlots,
+  istMinutesNow,
   matchesSearch,
+  slotLabel,
   sortRows,
 } from "@/components/portal/bookings/utils";
 import type {
@@ -28,8 +30,8 @@ import type {
   BookingRow,
   BookingsActions,
   BookingsModel,
-  BookingSummary,
   FilterSectionDef,
+  SlotOption,
 } from "@/components/portal/bookings/types";
 import {
   payload,
@@ -63,17 +65,27 @@ export default function BookingsPage() {
     planParam,
     planId,
     statusParam,
+    slotParams,
     sortParam,
     qParam,
-    viewParam,
     buildHref,
     setFilter,
+    toggleSlot,
+    clearSlots,
     setSort,
     setSearch,
     clearFilters,
     clearAll,
     removeChip,
   } = useBookingsUrl(today);
+
+  // Live IST clock so today's finished slots grey out without a reload.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const nowMinutes = useMemo(() => istMinutesNow(now), [now]);
 
   const { data, loading, error, user } = usePortalQuery(
     async ({ user, token }) => {
@@ -222,30 +234,37 @@ export default function BookingsPage() {
     [bookings, rates],
   );
 
-  const summary = useMemo<BookingSummary>(() => {
-    const counts = countByStatus(enriched);
-    return {
-      total: enriched.length,
-      upcoming: counts.upcoming,
-      inFacility: counts["in-gym"],
-      completed: counts.completed,
-      cancelled: counts.cancelled,
-    };
-  }, [enriched]);
-
   const searchFiltered = useMemo(
     () => (qParam ? enriched.filter((row) => matchesSearch(row, qParam)) : enriched),
     [enriched, qParam],
   );
 
-  const statusCounts = useMemo(() => countByStatus(searchFiltered), [searchFiltered]);
+  const slotValues = useMemo(() => configuredSlotValues(plans, bookings), [plans, bookings]);
 
-  const filtered = useMemo(
+  // Status counts respect the selected slots, so the Filters popover agrees
+  // with the lanes on screen.
+  const slotScoped = useMemo(
+    () => filterRowsBySlots(searchFiltered, slotParams),
+    [searchFiltered, slotParams],
+  );
+  const statusCounts = useMemo(() => countByStatus(slotScoped), [slotScoped]);
+
+  // Slot chips count under the other active filters but ignore the slot
+  // selection itself, so adding a second slot shows what it will bring.
+  const statusScoped = useMemo(
     () => (statusParam ? searchFiltered.filter((row) => row.status === statusParam) : searchFiltered),
     [searchFiltered, statusParam],
   );
 
-  const rows = useMemo(() => sortRows(filtered, sortParam), [filtered, sortParam]);
+  const slotOptions = useMemo<SlotOption[]>(
+    () => buildSlotOptions(slotValues, statusScoped, slotParams, { dateISO, today, nowMinutes }),
+    [slotValues, statusScoped, slotParams, dateISO, today, nowMinutes],
+  );
+
+  const rows = useMemo(
+    () => sortRows(filterRowsBySlots(statusScoped, slotParams), sortParam),
+    [statusScoped, slotParams, sortParam],
+  );
 
   const filters = useMemo<FilterSectionDef[]>(() => {
     const allStatuses = STATUS_ORDER.reduce((sum, status) => sum + statusCounts[status], 0);
@@ -313,6 +332,14 @@ export default function BookingsPage() {
     if (statusParam) {
       chips.push({ key: "status", label: "Status", value: STATUS_META[statusParam].label });
     }
+    if (slotParams.length > 0) {
+      const labels = slotParams.map(slotLabel);
+      const value =
+        labels.length > 2
+          ? `${labels.slice(0, 2).join(", ")} +${labels.length - 2}`
+          : labels.join(", ");
+      chips.push({ key: "slot", label: "Slots", value });
+    }
     if (activityParam) {
       chips.push({
         key: "activity",
@@ -336,11 +363,13 @@ export default function BookingsPage() {
       chips.push({ key: "q", label: "Search", value: `“${qParam}”` });
     }
     return chips;
-  }, [activityOptions, activityParam, courtParam, planOptions, planParam, qParam, statusParam]);
+  }, [activityOptions, activityParam, courtParam, planOptions, planParam, qParam, slotParams, statusParam]);
 
   const actions = useMemo<BookingsActions>(
     () => ({
       setFilter,
+      toggleSlot,
+      clearSlots,
       setSort,
       setSearch,
       removeChip,
@@ -348,7 +377,17 @@ export default function BookingsPage() {
       clearAll,
       buildHref,
     }),
-    [buildHref, clearAll, clearFilters, removeChip, setFilter, setSearch, setSort],
+    [
+      buildHref,
+      clearAll,
+      clearFilters,
+      clearSlots,
+      removeChip,
+      setFilter,
+      setSearch,
+      setSort,
+      toggleSlot,
+    ],
   );
 
   const isPartner = user?.role === "partner";
@@ -356,13 +395,10 @@ export default function BookingsPage() {
 
   const model: BookingsModel = {
     rows,
-    totalCount: enriched.length,
-    summary,
-    statusCounts,
+    slotOptions,
     loading,
     dateISO,
     today,
-    view: viewParam,
     sort: sortParam,
     q: qParam,
     isPartner,
@@ -382,7 +418,6 @@ export default function BookingsPage() {
       <PageHeader
         title="Bookings"
         description="The day's schedule across your courts and floors — check members in or out from here."
-        actions={<BookingsSwitcher view={viewParam} buildHref={buildHref} />}
       />
 
       {error && (
@@ -395,13 +430,7 @@ export default function BookingsPage() {
         </div>
       )}
 
-      {viewParam === "desk" ? (
-        <BookingsConsoleVariant model={model} />
-      ) : viewParam === "board" ? (
-        <BookingsBoardVariant model={model} />
-      ) : (
-        <BookingsSheetVariant model={model} />
-      )}
+      <BookingsBoardVariant model={model} />
     </>
   );
 }

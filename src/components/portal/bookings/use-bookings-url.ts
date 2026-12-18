@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { parseSort, parseStatus, parseView } from "./utils";
-import type { FilterKey, SortKey } from "./types";
+import { parseSlotList, parseSort, parseStatus, timeToMinutes } from "./utils";
+import type { ActiveChipKey, FilterKey, SortKey } from "./types";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -18,9 +18,9 @@ export type BookingsUrlPatch = {
   activity?: string;
   court?: string;
   plan?: string;
+  slot?: string;
   sort?: string;
   q?: string;
-  view?: string;
 };
 
 export function useBookingsUrl(today: string) {
@@ -38,17 +38,18 @@ export function useBookingsUrl(today: string) {
   const planId = planParam ? Number(planParam) : undefined;
   const sortParam = parseSort(searchParams.get("sort"));
   const qParam = (searchParams.get("q") ?? "").trim().slice(0, 80);
-  const viewParam = parseView(searchParams.get("view"));
+  const rawSlot = searchParams.get("slot");
+  const slotParams = useMemo(() => parseSlotList(rawSlot), [rawSlot]);
 
   const buildHref = useCallback(
     (patch: BookingsUrlPatch = {}) => {
       const params = new URLSearchParams(searchParams.toString());
+      // The status board is the only bookings layout; drop legacy `view` params.
+      params.delete("view");
       Object.entries(patch).forEach(([key, raw]) => {
         const value = typeof raw === "string" ? raw.trim() : raw;
         const isDefault =
-          (key === "date" && value === today) ||
-          (key === "sort" && value === "time-asc") ||
-          (key === "view" && value === "sheet");
+          (key === "date" && value === today) || (key === "sort" && value === "time-asc");
         if (!value || value === "all" || isDefault) params.delete(key);
         else params.set(key, value);
       });
@@ -72,6 +73,20 @@ export function useBookingsUrl(today: string) {
     [navigate],
   );
 
+  const toggleSlot = useCallback(
+    (value: string) => {
+      const next = slotParams.includes(value)
+        ? slotParams.filter((item) => item !== value)
+        : [...slotParams, value].sort((a, b) => timeToMinutes(a) - timeToMinutes(b));
+      navigate({ slot: next.length > 0 ? next.join(",") : undefined });
+    },
+    [navigate, slotParams],
+  );
+
+  const clearSlots = useCallback(() => {
+    navigate({ slot: undefined });
+  }, [navigate]);
+
   const setSort = useCallback(
     (sort: SortKey) => {
       navigate({ sort });
@@ -92,6 +107,7 @@ export function useBookingsUrl(today: string) {
       activity: undefined,
       court: undefined,
       plan: undefined,
+      slot: undefined,
     });
   }, [navigate]);
 
@@ -101,12 +117,13 @@ export function useBookingsUrl(today: string) {
       activity: undefined,
       court: undefined,
       plan: undefined,
+      slot: undefined,
       q: undefined,
     });
   }, [navigate]);
 
   const removeChip = useCallback(
-    (key: FilterKey | "q") => {
+    (key: ActiveChipKey) => {
       navigate({ [key]: undefined });
     },
     [navigate],
@@ -119,11 +136,13 @@ export function useBookingsUrl(today: string) {
     courtParam,
     planParam,
     planId,
+    slotParams,
     sortParam,
     qParam,
-    viewParam,
     buildHref,
     setFilter,
+    toggleSlot,
+    clearSlots,
     setSort,
     setSearch,
     clearFilters,

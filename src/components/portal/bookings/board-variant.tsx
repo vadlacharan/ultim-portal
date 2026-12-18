@@ -12,6 +12,7 @@ import {
   FilterMenu,
   InitialsMark,
   LoadingIndicator,
+  SlotFilterRow,
   SortMenu,
 } from "./controls";
 import { STATUS_META, STATUS_ORDER } from "./utils";
@@ -123,7 +124,8 @@ function BoardCard({ row, model }: { row: BookingRow; model: BookingsModel }) {
 }
 
 export function BookingsBoardVariant({ model }: { model: BookingsModel }) {
-  const { rows, loading, dateISO, today, actions, filters, activeChips, sort } = model;
+  const { rows, loading, dateISO, today, actions, filters, activeChips, slotOptions, sort } =
+    model;
   const activeFilterCount = filters.filter((section) => section.value !== "all").length;
   const statusFilter = filters.find((section) => section.key === "status")?.value ?? "all";
   const singleLane = statusFilter !== "all";
@@ -174,6 +176,16 @@ export function BookingsBoardVariant({ model }: { model: BookingsModel }) {
             </div>
           </div>
 
+          {slotOptions.length > 0 && (
+            <div className="mt-3 border-t border-border/70 pt-3">
+              <SlotFilterRow
+                slots={slotOptions}
+                onToggle={actions.toggleSlot}
+                onClear={actions.clearSlots}
+              />
+            </div>
+          )}
+
           {activeChips.length > 0 && (
             <ActiveFilters
               chips={activeChips}
@@ -210,7 +222,7 @@ export function BookingsBoardVariant({ model }: { model: BookingsModel }) {
         ) : (
           <div
             className={cn(
-              "mt-5 grid gap-x-4 gap-y-6",
+              "mt-5 grid gap-x-4 gap-y-3 md:gap-y-6",
               singleLane ? "grid-cols-1" : "md:grid-cols-2 xl:grid-cols-4",
             )}
           >
