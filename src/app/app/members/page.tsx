@@ -1,22 +1,33 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { ChevronLeft, ChevronRight, Users } from "lucide-react";
-import { EmptyState } from "@/components/portal/empty-state";
-import { ListToolbar } from "@/components/portal/list-toolbar";
-import { PageHeader } from "@/components/portal/page-header";
-import { PageSkeleton } from "@/components/portal/skeletons/page-skeleton";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+  AlertTriangle,
+  CreditCard,
+  Dumbbell,
+  RotateCw,
+  UserPlus,
+  Wallet,
+} from "lucide-react";
+import { MembersSwitcher } from "@/components/portal/members/controls";
+import { MembersDeskVariant } from "@/components/portal/members/desk-variant";
+import { MembersLedgerVariant } from "@/components/portal/members/ledger-variant";
+import { MembersSkeleton } from "@/components/portal/members/members-skeleton";
+import { useMembersUrl } from "@/components/portal/members/use-members-url";
+import { STATE_META, apiSortFor, isExpiringSoon } from "@/components/portal/members/utils";
+import type {
+  MemberActiveChip,
+  MemberFilterSectionDef,
+  MemberLastPayment,
+  MemberPassSummary,
+  MemberRow,
+  MemberState,
+  MembersActions,
+  MembersModel,
+  MembersOverview,
+} from "@/components/portal/members/types";
+import { PageHeader } from "@/components/portal/page-header";
+import { Button } from "@/components/ui/button";
 import { usePortalQuery } from "@/hooks/use-portal-query";
 import {
   payload,
@@ -25,49 +36,79 @@ import {
   type PayloadUser,
   type TransactionDoc,
 } from "@/lib/api";
-import { fetchAll } from "@/lib/dashboard";
-import { computePassDue } from "@/lib/dues";
-import { formatINR, formatNumber } from "@/lib/format";
+import { countDocs, fetchAll } from "@/lib/dashboard";
+import { computePassDue, paymentsTotalForPass } from "@/lib/dues";
+import { titleCase } from "@/lib/format";
 import { tenantScope } from "@/lib/scope";
 import { combineWhere } from "@/lib/where-utils";
 
 const PAGE_SIZE = 12;
 
-type MemberStats = {
-  passes: number;
-  activePasses: number;
-  credits: number;
-  paid: number;
-  dues: number;
-  latestPlan: string | null;
-  latestActive: boolean;
+const EMPTY_PLANS: MembershipPlan[] = [];
+const EMPTY_ROWS: MemberRow[] = [];
+const EMPTY_OVERVIEW: MembersOverview = {
+  totalMembers: 0,
+  activeMembers: 0,
+  noActiveMembers: 0,
+  membersWithDues: 0,
+  creditsLeft: 0,
+  outstandingDues: 0,
 };
 
-const emptyStats = (): MemberStats => ({
-  passes: 0,
-  activePasses: 0,
-  credits: 0,
-  paid: 0,
-  dues: 0,
-  latestPlan: null,
-  latestActive: false,
-});
+const idOf = (value: number | { id: number } | null | undefined): number | null => {
+  if (value == null) return null;
+  const id = typeof value === "object" ? Number(value.id) : Number(value);
+  return Number.isFinite(id) && id > 0 ? id : null;
+};
+
+function addToSetMap<K>(map: Map<K, Set<number>>, key: K, id: number) {
+  if (!map.has(key)) map.set(key, new Set());
+  map.get(key)!.add(id);
+}
+
+function planForMembership(
+  pass: MembershipDoc,
+  plansById: Map<number, MembershipPlan>,
+): MembershipPlan | null {
+  const raw = pass.membershipPlan;
+  if (raw && typeof raw === "object") {
+    return plansById.get(Number(raw.id)) ?? (raw as MembershipPlan);
+  }
+  const planId = raw != null ? Number(raw) : NaN;
+  return Number.isFinite(planId) ? plansById.get(planId) ?? null : null;
+}
 
 export default function MembersPage() {
-  const searchParams = useSearchParams();
-  const page = Math.max(1, Number(searchParams.get("page") ?? 1) || 1);
-  const status = searchParams.get("status") ?? "all";
-  const q = searchParams.get("q") ?? "";
-  const planParam = searchParams.get("plan") ?? "";
-  const activity = searchParams.get("activity") ?? "all";
-  const dues = searchParams.get("dues") ?? "all";
+  const {
+    page,
+    status: statusParam,
+    q: qParam,
+    planParam,
+    planId,
+    activity,
+    dues,
+    expiring,
+    sort: sortParam,
+    view: viewParam,
+    buildHref,
+    setStatus,
+    setFilter,
+    setExpiring,
+    setSort,
+    setSearch,
+    clearFilters,
+    clearAll,
+    removeChip,
+  } = useMembersUrl();
 
-  const { data, loading } = usePortalQuery(
+  const { data, loading, error, user, reload } = usePortalQuery(
     async ({ user, token }) => {
       const scope = tenantScope(user);
-      const now = new Date().toISOString();
+      const isAdmin = user.role === "admin";
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
 
-      const [memberships, plansRes, allPayments] = await Promise.all([
+      const [memberships, plansRes, allPayments, adminMemberTotal] = await Promise.all([
         fetchAll<MembershipDoc>(
           "memberships",
           { where: scope, depth: 1, sort: "-createdAt" },
@@ -79,110 +120,144 @@ export default function MembersPage() {
           { where: scope ?? undefined, limit: 100, depth: 0, sort: "planName" },
           token,
         ),
-        fetchAll<TransactionDoc>(
-          "transactions",
-          { where: scope, depth: 0, sort: "-transactionDate" },
-          token,
-          20,
-        ),
+        fetchAll<TransactionDoc>("transactions", { where: scope, depth: 0 }, token, 20),
+        isAdmin
+          ? countDocs(
+              "users",
+              { where: { field: "role", op: "equals", value: "member" } },
+              token,
+            )
+          : Promise.resolve(0),
       ]);
 
-      const paymentsByMember = new Map<number, TransactionDoc[]>();
-      for (const payment of allPayments) {
-        const memberId = Number(
-          typeof payment.member === "object" && payment.member
-            ? payment.member.id
-            : payment.member,
+      const plans = plansRes.docs ?? [];
+      const plansById = new Map<number, MembershipPlan>();
+      const plansByActivity = new Map<string, Set<number>>();
+      const planActivities = new Map<number, string[]>();
+
+      for (const plan of plans) {
+        plansById.set(plan.id, plan);
+        const activities = Array.from(
+          new Set(
+            (plan.supportedActivities ?? [])
+              .map((activity) => String(activity).trim().toLowerCase())
+              .filter(Boolean),
+          ),
         );
-        if (!memberId) continue;
-        if (!paymentsByMember.has(memberId)) paymentsByMember.set(memberId, []);
-        paymentsByMember.get(memberId)!.push(payment);
+        planActivities.set(plan.id, activities);
+        for (const activityKey of activities) {
+          addToSetMap(plansByActivity, activityKey, plan.id);
+        }
       }
 
-      const plans = plansRes.docs ?? [];
-      const plansByActivity = new Map<string, Set<number>>();
-      plans.forEach((plan) => {
-        (plan.supportedActivities ?? []).forEach((activity) => {
-          const key = String(activity).toLowerCase();
-          if (!plansByActivity.has(key)) plansByActivity.set(key, new Set());
-          plansByActivity.get(key)!.add(plan.id);
-        });
-      });
+      const memberPayments = new Map<number, TransactionDoc[]>();
+      for (const payment of allPayments) {
+        const memberId = idOf(payment.member);
+        if (!memberId) continue;
+        if (!memberPayments.has(memberId)) memberPayments.set(memberId, []);
+        memberPayments.get(memberId)!.push(payment);
+      }
 
       const allIds = new Set<number>();
       const activeIds = new Set<number>();
+      const expiringIds = new Set<number>();
       const duesIds = new Set<number>();
-      const planFilterIds = new Set<number>();
-      const activityFilterIds = new Set<number>();
+      const planMemberSets = new Map<number, Set<number>>();
+      const activityMemberSets = new Map<string, Set<number>>();
+      let activeCredits = 0;
+      let outstandingDues = 0;
+
+      for (const rawPass of memberships) {
+        const memberId = idOf(rawPass.member);
+        if (!memberId) continue;
+
+        const plan = planForMembership(rawPass, plansById);
+        const planIdForPass = plan?.id ?? idOf(rawPass.membershipPlan);
+        const passPayments = memberPayments.get(memberId) ?? [];
+        const due = computePassDue(
+          plan ? { ...rawPass, membershipPlan: plan } : rawPass,
+          passPayments,
+        );
+
+        allIds.add(memberId);
+        if (isActivePass(rawPass, now)) {
+          activeIds.add(memberId);
+          activeCredits += Number(rawPass.availableCredits ?? 0);
+          if (isExpiringSoon(rawPass.endDate, nowMs)) expiringIds.add(memberId);
+        }
+        if (due > 0) {
+          duesIds.add(memberId);
+          outstandingDues += due;
+        }
+        if (planIdForPass) {
+          addToSetMap(planMemberSets, planIdForPass, memberId);
+          for (const activityKey of planActivities.get(planIdForPass) ?? []) {
+            addToSetMap(activityMemberSets, activityKey, memberId);
+          }
+        }
+      }
 
       const planFilterId = planParam ? Number(planParam) : null;
-      const activityFilter = activity && activity !== "all" ? activity.toLowerCase() : null;
-      const activityPlanIds = activityFilter
-        ? plansByActivity.get(activityFilter) ?? new Set<number>()
-        : null;
+      const activityFilter = activity ? activity.toLowerCase() : null;
+      const positiveFilterSets: Set<number>[] = [];
+      if (planFilterId) {
+        positiveFilterSets.push(planMemberSets.get(planFilterId) ?? new Set<number>());
+      }
+      if (activityFilter) {
+        positiveFilterSets.push(activityMemberSets.get(activityFilter) ?? new Set<number>());
+      }
+      if (dues === "1") positiveFilterSets.push(duesIds);
+      if (expiring === "1") positiveFilterSets.push(expiringIds);
 
-      for (const membership of memberships) {
-        const memberId = Number(
-          typeof membership.member === "object" && membership.member
-            ? membership.member.id
-            : membership.member,
-        );
-        if (!memberId) continue;
-        allIds.add(memberId);
+      const totalMembers = isAdmin ? adminMemberTotal : allIds.size;
+      const noActiveMembers = Math.max(0, totalMembers - activeIds.size);
 
-        const isActive = !!membership.endDate && membership.endDate >= now;
-        if (isActive) activeIds.add(memberId);
-        if (computePassDue(membership, paymentsByMember.get(memberId) ?? []) > 0) {
-          duesIds.add(memberId);
+      let effectiveIds: number[] | undefined;
+      let excludedIds: number[] | undefined;
+
+      if (positiveFilterSets.length > 0) {
+        const intersection = new Set<number>(positiveFilterSets[0]);
+        for (let index = 1; index < positiveFilterSets.length; index += 1) {
+          const nextSet = positiveFilterSets[index];
+          for (const id of Array.from(intersection)) {
+            if (!nextSet.has(id)) intersection.delete(id);
+          }
         }
-
-        const planId = Number(
-          typeof membership.membershipPlan === "object" && membership.membershipPlan
-            ? membership.membershipPlan.id
-            : membership.membershipPlan,
+        effectiveIds = Array.from(intersection).filter((id) =>
+          statusParam === "active"
+            ? activeIds.has(id)
+            : statusParam === "expired"
+              ? !activeIds.has(id)
+              : true,
         );
-        if (planFilterId && planId === planFilterId) planFilterIds.add(memberId);
-        if (activityPlanIds && activityPlanIds.has(planId)) activityFilterIds.add(memberId);
+      } else if (statusParam === "active") {
+        effectiveIds = Array.from(activeIds);
+      } else if (statusParam === "expired") {
+        if (isAdmin) {
+          // Admins also see member accounts with no pass at all, so exclude
+          // only the active ones instead of intersecting with membership ids.
+          excludedIds = Array.from(activeIds);
+        } else {
+          effectiveIds = Array.from(allIds).filter((id) => !activeIds.has(id));
+        }
+      } else {
+        effectiveIds = isAdmin ? undefined : Array.from(allIds);
       }
 
-      const activeFilterSets: Set<number>[] = [];
-      if (planFilterId) activeFilterSets.push(planFilterIds);
-      if (activityFilter) activeFilterSets.push(activityFilterIds);
-      if (dues === "1") activeFilterSets.push(duesIds);
-      if (status === "active") activeFilterSets.push(activeIds);
-      if (status === "expired") {
-        activeFilterSets.push(new Set([...allIds].filter((id) => !activeIds.has(id))));
-      }
-
-      const filteredIds: number[] | null =
-        activeFilterSets.length === 0
-          ? null
-          : Array.from(
-              activeFilterSets.reduce(
-                (acc, set) => new Set([...acc].filter((id) => set.has(id))),
-              ),
-            );
-
-      const idFilter = user.role === "admin" ? undefined : Array.from(allIds);
-      const effectiveIds: number[] | undefined = filteredIds ?? idFilter;
-
-      const hasFilters = !!(
-        q ||
-        planParam ||
-        activityFilter ||
-        dues === "1" ||
-        status !== "all"
-      );
-
+      const query = qParam.trim();
       const where = combineWhere(
         { field: "role", op: "equals", value: "member" },
-        effectiveIds ? { field: "id", op: "in", value: effectiveIds } : undefined,
-        q.trim()
+        effectiveIds
+          ? { field: "id", op: "in", value: effectiveIds }
+          : excludedIds && excludedIds.length > 0
+            ? { field: "id", op: "not_in", value: excludedIds }
+            : undefined,
+        query
           ? {
               or: [
-                { field: "fullName", op: "like", value: q.trim() },
-                { field: "phone", op: "like", value: q.trim() },
-                { field: "email", op: "like", value: q.trim() },
+                { field: "fullName", op: "like", value: query },
+                { field: "phone", op: "like", value: query },
+                { field: "email", op: "like", value: query },
               ],
             }
           : undefined,
@@ -192,10 +267,16 @@ export default function MembersPage() {
       const members = canQuery
         ? await payload.list<PayloadUser>(
             "users",
-            { where, page, limit: PAGE_SIZE, depth: 0, sort: "-createdAt" },
+            {
+              where,
+              page,
+              limit: PAGE_SIZE,
+              depth: 0,
+              sort: apiSortFor(sortParam),
+            },
             token,
           )
-        : { docs: [] as PayloadUser[], totalDocs: 0, totalPages: 1 };
+        : { docs: [] as PayloadUser[], totalDocs: 0, totalPages: 1, page };
 
       const pageIds = members.docs.map((member) => member.id);
       const pageScope = combineWhere({ field: "member", op: "in", value: pageIds }, scope);
@@ -208,7 +289,7 @@ export default function MembersPage() {
               token,
               5,
             )
-          : Promise.resolve([]),
+          : Promise.resolve([] as MembershipDoc[]),
         pageIds.length
           ? fetchAll<TransactionDoc>(
               "transactions",
@@ -216,272 +297,341 @@ export default function MembersPage() {
               token,
               5,
             )
-          : Promise.resolve([]),
+          : Promise.resolve([] as TransactionDoc[]),
       ]);
 
+      const pagePassesByMember = new Map<number, MembershipDoc[]>();
+      for (const pass of pageMemberships) {
+        const memberId = idOf(pass.member);
+        if (!memberId) continue;
+        if (!pagePassesByMember.has(memberId)) pagePassesByMember.set(memberId, []);
+        pagePassesByMember.get(memberId)!.push(pass);
+      }
       const pagePaymentsByMember = new Map<number, TransactionDoc[]>();
       for (const payment of pageTransactions) {
-        const memberId = Number(
-          typeof payment.member === "object" && payment.member
-            ? payment.member.id
-            : payment.member,
-        );
+        const memberId = idOf(payment.member);
         if (!memberId) continue;
         if (!pagePaymentsByMember.has(memberId)) pagePaymentsByMember.set(memberId, []);
         pagePaymentsByMember.get(memberId)!.push(payment);
       }
 
-      const statsByMember = new Map<number, MemberStats>();
-      for (const membership of pageMemberships) {
-        const memberId = Number(
-          typeof membership.member === "object" && membership.member
-            ? membership.member.id
-            : membership.member,
-        );
-        const memberPayments = pagePaymentsByMember.get(memberId) ?? [];
-        const stats = statsByMember.get(memberId) ?? emptyStats();
-        stats.passes += 1;
-        const isActive = !!membership.endDate && membership.endDate >= now;
-        if (isActive) {
-          stats.activePasses += 1;
-          stats.credits += Number(membership.availableCredits ?? 0);
-        }
-        stats.dues += computePassDue(membership, memberPayments);
+      const rows: MemberRow[] = members.docs.map((member) => {
+        const rawPasses = [...(pagePassesByMember.get(member.id) ?? [])].sort((a, b) => {
+          const at = new Date(a.createdAt ?? 0).getTime();
+          const bt = new Date(b.createdAt ?? 0).getTime();
+          return bt - at || b.id - a.id;
+        });
+        const memberTxs = pagePaymentsByMember.get(member.id) ?? [];
 
-        if (!stats.latestPlan) {
-          stats.latestPlan = membership.membershipPlanName?.trim() || null;
-          if (
-            !stats.latestPlan &&
-            membership.membershipPlan &&
-            typeof membership.membershipPlan !== "number"
-          ) {
-            stats.latestPlan = membership.membershipPlan.planName ?? null;
+        const passes: MemberPassSummary[] = rawPasses.map((rawPass) => {
+          const plan = planForMembership(rawPass, plansById);
+          const resolvedPlanId = plan?.id ?? idOf(rawPass.membershipPlan);
+          const planName =
+            rawPass.membershipPlanName?.trim() ||
+            plan?.planName ||
+            (resolvedPlanId ? `Pass #${resolvedPlanId}` : `Pass #${rawPass.id}`);
+          const endDate = rawPass.endDate ?? null;
+          const due = computePassDue(
+            plan ? { ...rawPass, membershipPlan: plan } : rawPass,
+            memberTxs,
+          );
+          const paid = Math.max(
+            paymentsTotalForPass(rawPass, memberTxs),
+            Number(rawPass.amountPaid ?? 0),
+          );
+          const creditsGranted =
+            plan?.creditsOffered != null && Number.isFinite(Number(plan.creditsOffered))
+              ? Number(plan.creditsOffered)
+              : null;
+          const activities = Array.from(
+            new Set(
+              (plan?.supportedActivities ?? [])
+                .map((activity) => String(activity).trim())
+                .filter(Boolean)
+                .map((activity) => titleCase(activity)),
+            ),
+          );
+
+          return {
+            id: rawPass.id,
+            planName,
+            planId: resolvedPlanId,
+            startDate: rawPass.startDate ?? null,
+            endDate,
+            isActive: isActivePass(rawPass, now),
+            creditsLeft: Number(rawPass.availableCredits ?? 0),
+            creditsGranted,
+            paid,
+            due,
+            activities,
+          };
+        });
+
+        const activePassList = passes.filter((pass) => pass.isActive);
+        const primaryPass = activePassList[0] ?? passes[0] ?? null;
+        const state: MemberState =
+          activePassList.length > 0 ? "active" : passes.length > 0 ? "lapsed" : "none";
+        const credits = activePassList.reduce((sum, pass) => sum + pass.creditsLeft, 0);
+        const paid = memberTxs.reduce((sum, tx) => sum + Number(tx.transactionAmount ?? 0), 0);
+        const dues = passes.reduce((sum, pass) => sum + pass.due, 0);
+
+        let lastPayment: MemberLastPayment | null = null;
+        let lastPaymentAt = -1;
+        for (const tx of memberTxs) {
+          const stamp = tx.transactionDate ?? tx.createdAt ?? null;
+          const at = stamp ? new Date(stamp).getTime() : 0;
+          if (at > lastPaymentAt) {
+            lastPaymentAt = at;
+            lastPayment = {
+              amount: Number(tx.transactionAmount ?? 0),
+              date: stamp,
+              method: tx.paymentMethod ?? null,
+            };
           }
-          stats.latestActive = isActive;
         }
-        statsByMember.set(memberId, stats);
-      }
-      for (const transaction of pageTransactions) {
-        const memberId = Number(
-          typeof transaction.member === "object" && transaction.member
-            ? transaction.member.id
-            : transaction.member,
-        );
-        const stats = statsByMember.get(memberId) ?? emptyStats();
-        stats.paid += Number(transaction.transactionAmount ?? 0);
-        statsByMember.set(memberId, stats);
+
+        const phone = member.phone?.trim() || null;
+        const email = member.email?.trim() || null;
+        const memberName = member.fullName?.trim() || email || "Unnamed member";
+
+        return {
+          member,
+          memberId: member.id,
+          memberName,
+          phone,
+          email,
+          joinedAt: member.createdAt ?? null,
+          state,
+          activePasses: activePassList.length,
+          passesCount: passes.length,
+          credits,
+          paid,
+          dues,
+          passes,
+          primaryPass,
+          lastPayment,
+        };
+      });
+
+      const planCounts: Record<number, number> = {};
+      for (const [id, ids] of planMemberSets) planCounts[id] = ids.size;
+      const activityCounts: Record<string, number> = {};
+      for (const [activityKey, ids] of activityMemberSets) {
+        activityCounts[activityKey] = ids.size;
       }
 
       return {
-        members,
-        statsByMember,
+        rows,
+        currentPage: members.page ?? page,
+        membersTotalDocs: members.totalDocs ?? 0,
+        membersTotalPages: members.totalPages ?? 1,
+        overview: {
+          totalMembers,
+          activeMembers: activeIds.size,
+          noActiveMembers,
+          membersWithDues: duesIds.size,
+          creditsLeft: activeCredits,
+          outstandingDues,
+        } satisfies MembersOverview,
+        statusCounts: {
+          all: totalMembers,
+          active: activeIds.size,
+          noActive: noActiveMembers,
+        },
         plans,
-        activityOptions: Array.from(plansByActivity.keys()).sort(),
-        hasFilters,
+        activityOptions: Array.from(plansByActivity.keys()).sort((a, b) => a.localeCompare(b)),
+        planCounts,
+        activityCounts,
+        duesCount: duesIds.size,
+        expiringCount: expiringIds.size,
+        isAdmin,
+        nowMs,
       };
     },
-    [page, status, q, planParam, activity, dues],
+    [page, statusParam, qParam, planId, activity, dues, expiring, sortParam],
   );
 
-  if (loading && !data) return <PageSkeleton cards={4} rows={8} />;
-  if (!data) return null;
+  if (loading && !data) return <MembersSkeleton view={viewParam} />;
 
-  const { members, statsByMember, plans, activityOptions, hasFilters } = data;
-  const totalPages = Math.max(1, members.totalPages ?? 1);
+  const actions: MembersActions = {
+    setStatus,
+    setFilter,
+    setExpiring,
+    setSort,
+    setSearch,
+    removeChip,
+    clearFilters,
+    clearAll,
+    buildHref,
+  };
 
-  const buildHref = (targetPage: number) => {
-    const search = new URLSearchParams(searchParams.toString());
-    search.delete("page");
-    if (targetPage > 1) search.set("page", String(targetPage));
-    const qs = search.toString();
-    return `/app/members${qs ? `?${qs}` : ""}`;
+  const plans = data?.plans ?? EMPTY_PLANS;
+  const activityOptions = data?.activityOptions ?? [];
+  const rows = data?.rows ?? EMPTY_ROWS;
+  const overview = data?.overview ?? EMPTY_OVERVIEW;
+  const statusCounts = data?.statusCounts ?? { all: 0, active: 0, noActive: 0 };
+
+  const filters: MemberFilterSectionDef[] = [
+    {
+      key: "plan",
+      label: "Plan",
+      icon: CreditCard,
+      value: planParam ?? "all",
+      options: [
+        { value: "all", label: "All plans" },
+        ...plans.map((plan) => ({
+          value: String(plan.id),
+          label: plan.planName || `Plan #${plan.id}`,
+          count: data?.planCounts[plan.id] ?? 0,
+        })),
+      ],
+    },
+    {
+      key: "activity",
+      label: "Activity",
+      icon: Dumbbell,
+      value: activity ?? "all",
+      options: [
+        { value: "all", label: "All activities" },
+        ...activityOptions.map((activityKey) => ({
+          value: activityKey,
+          label: titleCase(activityKey),
+          count: data?.activityCounts[activityKey] ?? 0,
+        })),
+      ],
+    },
+    {
+      key: "dues",
+      label: "Dues",
+      icon: Wallet,
+      value: dues === "1" ? "1" : "all",
+      options: [
+        { value: "all", label: "Any balance" },
+        { value: "1", label: "Has dues only", count: data?.duesCount ?? 0 },
+      ],
+    },
+  ];
+
+  const activeChips: MemberActiveChip[] = [];
+  if (statusParam) {
+    activeChips.push({
+      key: "status",
+      label: "Status",
+      value: STATE_META[statusParam === "expired" ? "lapsed" : "active"].label,
+    });
+  }
+  if (planParam) {
+    activeChips.push({
+      key: "plan",
+      label: "Plan",
+      value:
+        plans.find((plan) => String(plan.id) === planParam)?.planName || `Plan #${planParam}`,
+    });
+  }
+  if (activity) {
+    activeChips.push({ key: "activity", label: "Activity", value: titleCase(activity) });
+  }
+  if (dues === "1") {
+    activeChips.push({ key: "dues", label: "Dues", value: "Has dues" });
+  }
+  if (expiring === "1") {
+    activeChips.push({ key: "expiring", label: "Expiring", value: "This week" });
+  }
+  if (qParam) {
+    activeChips.push({ key: "q", label: "Search", value: `“${qParam}”` });
+  }
+
+  const model: MembersModel = {
+    rows,
+    overview,
+    statusCounts,
+    filters,
+    activeChips,
+    hasActiveFilters: activeChips.length > 0,
+    loading,
+    page: data?.currentPage ?? page,
+    totalPages: Math.max(1, data?.membersTotalPages ?? 1),
+    totalDocs: data?.membersTotalDocs ?? 0,
+    pageSize: PAGE_SIZE,
+    q: qParam,
+    sort: sortParam,
+    view: viewParam,
+    status: statusParam,
+    expiring: expiring === "1",
+    expiringCount: data?.expiringCount ?? 0,
+    isAdmin: data?.isAdmin ?? user?.role === "admin",
+    plans,
+    actions,
+    nowMs: data?.nowMs ?? 0,
   };
 
   return (
     <>
       <PageHeader
         title="Members"
-        description="Everyone with a pass at your facility — filter by plan, activity, dues and status."
+        description="Everyone on the roster — check pass status, credits and dues, then open a member profile."
         actions={
-          <Button asChild size="sm">
-            <Link href="/app/activate">Activate member</Link>
-          </Button>
+          <>
+            <MembersSwitcher view={viewParam} buildHref={buildHref} />
+            <Button asChild size="sm" className="h-10 px-4">
+              <Link href="/app/activate" aria-label="Activate member">
+                <UserPlus aria-hidden className="size-4" />
+                <span className="sm:hidden">Activate</span>
+                <span className="hidden sm:inline">Activate member</span>
+              </Link>
+            </Button>
+          </>
         }
       />
 
-      <ListToolbar
-        searchPlaceholder="Search name, phone or email…"
-        filters={[
-          {
-            key: "status",
-            label: "Status",
-            options: [
-              { value: "all", label: "All members" },
-              { value: "active", label: "Active pass" },
-              { value: "expired", label: "No active pass" },
-            ],
-          },
-          {
-            key: "plan",
-            label: "Plan",
-            options: [
-              { value: "all", label: "All plans" },
-              ...plans.map((plan) => ({ value: String(plan.id), label: plan.planName })),
-            ],
-          },
-          {
-            key: "activity",
-            label: "Activity",
-            options: [
-              { value: "all", label: "All activities" },
-              ...activityOptions.map((activity) => ({
-                value: activity,
-                label: activity.charAt(0).toUpperCase() + activity.slice(1),
-              })),
-            ],
-          },
-          {
-            key: "dues",
-            label: "Dues",
-            options: [
-              { value: "all", label: "Any balance" },
-              { value: "1", label: "Has dues only" },
-            ],
-          },
-        ]}
-      />
-
-      <div className="mt-4">
-        {members.docs.length === 0 ? (
-          <EmptyState
-            icon={Users}
-            title={hasFilters ? "No members match these filters" : "No members yet"}
-            description={
-              hasFilters
-                ? "Try widening the filters — or clear them to see everyone."
-                : "Activate a membership for a new member and they'll appear here."
-            }
-            action={
-              hasFilters ? (
-                <Button asChild variant="outline" size="sm">
-                  <Link href="/app/members">Clear filters</Link>
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <div className="surface-glass overflow-hidden rounded-2xl">
-            <Table>
-              <TableHeader>
-                <TableRow className="border-border hover:bg-transparent">
-                  <TableHead className="h-11 text-xs uppercase tracking-wider text-muted-foreground">
-                    Member
-                  </TableHead>
-                  <TableHead className="h-11 text-xs uppercase tracking-wider text-muted-foreground">
-                    Latest pass
-                  </TableHead>
-                  <TableHead className="h-11 text-right text-xs uppercase tracking-wider text-muted-foreground">
-                    Credits
-                  </TableHead>
-                  <TableHead className="h-11 text-right text-xs uppercase tracking-wider text-muted-foreground">
-                    Paid
-                  </TableHead>
-                  <TableHead className="h-11 text-right text-xs uppercase tracking-wider text-muted-foreground">
-                    Dues
-                  </TableHead>
-                  <TableHead className="h-11 w-12" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {members.docs.map((member) => {
-                  const stats = statsByMember.get(member.id);
-                  return (
-                    <TableRow
-                      key={member.id}
-                      className="border-border/40 transition-colors hover:bg-accent"
-                    >
-                      <TableCell className="py-3">
-                        <Link href={`/app/members/view?id=${member.id}`} className="block">
-                          <p className="font-medium">{member.fullName?.trim() || "Unnamed member"}</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
-                            {member.phone ?? member.email}
-                          </p>
-                        </Link>
-                      </TableCell>
-                      <TableCell className="py-3">
-                        {stats?.latestPlan ? (
-                          <div className="flex items-center gap-2">
-                            <span className="max-w-[180px] truncate text-sm">
-                              {stats.latestPlan}
-                            </span>
-                            {stats.latestActive ? (
-                              <Badge className="border-transparent bg-[var(--success)]/12 text-[10px] text-[var(--success)]">
-                                Active
-                              </Badge>
-                            ) : (
-                              <Badge variant="secondary" className="text-[10px] text-muted-foreground">
-                                Expired
-                              </Badge>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="py-3 text-right text-sm tabular-nums">
-                        {formatNumber(stats?.credits ?? 0)}
-                      </TableCell>
-                      <TableCell className="py-3 text-right text-sm tabular-nums">
-                        {formatINR(stats?.paid ?? 0)}
-                      </TableCell>
-                      <TableCell className="py-3 text-right">
-                        {(stats?.dues ?? 0) > 0 ? (
-                          <Badge className="border-transparent bg-gold/15 text-gold">
-                            {formatINR(stats?.dues)}
-                          </Badge>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="py-3 text-right">
-                        <Button asChild variant="ghost" size="sm">
-                          <Link href={`/app/members/view?id=${member.id}`}>View</Link>
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </div>
-
-      {members.docs.length > 0 && (
-        <div className="mt-4 flex items-center justify-between px-1">
-          <p className="text-xs text-muted-foreground">
-            Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, members.totalDocs)} of{" "}
-            {members.totalDocs}
-          </p>
-          <div className="flex items-center gap-2">
-            <Button asChild variant="outline" size="sm" disabled={page <= 1}>
-              <Link href={buildHref(page - 1)} aria-disabled={page <= 1}>
-                <ChevronLeft className="size-4" />
-                Previous
-              </Link>
-            </Button>
-            <span className="min-w-[92px] text-center text-xs text-muted-foreground">
-              Page {page} of {totalPages}
-            </span>
-            <Button asChild variant="outline" size="sm" disabled={page >= totalPages}>
-              <Link href={buildHref(page + 1)} aria-disabled={page >= totalPages}>
-                Next
-                <ChevronRight className="size-4" />
-              </Link>
-            </Button>
-          </div>
+      {error && data && (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
+        >
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+          <span className="min-w-0 flex-1">{error}</span>
+          <button
+            type="button"
+            onClick={() => void reload()}
+            className="shrink-0 font-bold underline decoration-destructive/40 underline-offset-4 transition-colors hover:decoration-destructive"
+          >
+            Try again
+          </button>
         </div>
+      )}
+
+      {data ? (
+        viewParam === "desk" ? (
+          <MembersDeskVariant model={model} />
+        ) : (
+          <MembersLedgerVariant model={model} />
+        )
+      ) : error ? (
+        <div className="flex flex-col items-center rounded-[22px] border border-border bg-card px-6 py-16 text-center shadow-[0_24px_60px_-42px_rgba(0,0,0,0.55)]">
+          <AlertTriangle className="size-7 text-destructive" strokeWidth={1.75} />
+          <h2 className="arena-display mt-3 text-[26px] font-semibold text-foreground">
+            Could not load members
+          </h2>
+          <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">{error}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-4"
+            onClick={() => void reload()}
+          >
+            <RotateCw aria-hidden className="size-3.5" />
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <MembersSkeleton view={viewParam} />
       )}
     </>
   );
+}
+
+function isActivePass(pass: MembershipDoc, now: string): boolean {
+  return !!pass.endDate && pass.endDate >= now;
 }

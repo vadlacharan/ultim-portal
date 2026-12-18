@@ -1,5 +1,5 @@
-import { PageSkeleton } from "@/components/portal/skeletons/page-skeleton";
+import { MembersSkeleton } from "@/components/portal/members/members-skeleton";
 
 export default function Loading() {
-  return <PageSkeleton cards={0} rows={8} />;
+  return <MembersSkeleton />;
 }
