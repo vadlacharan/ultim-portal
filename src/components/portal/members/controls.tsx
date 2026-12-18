@@ -9,9 +9,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  PanelRight,
   RotateCcw,
-  Rows3,
   Search,
   SlidersHorizontal,
   X,
@@ -28,12 +26,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import {
-  MEMBER_SORT_OPTIONS,
-  MEMBER_VIEW_OPTIONS,
-  STATE_META,
-  pageItems,
-} from "./utils";
+import { MEMBER_SORT_OPTIONS, STATE_META, pageItems } from "./utils";
 import type {
   MemberActiveChip,
   MemberChipKey,
@@ -44,13 +37,7 @@ import type {
   MemberStatusCounts,
   MemberStatusFilter,
   MembersOverview,
-  MembersView,
 } from "./types";
-
-const VIEW_ICONS: Record<MembersView, LucideIcon> = {
-  ledger: Rows3,
-  desk: PanelRight,
-};
 
 export function MembersLoadingBar({ active, label = "Refreshing members" }: { active: boolean; label?: string }) {
   if (!active) return null;
@@ -623,50 +610,6 @@ export function MembersActiveFilters({
         Clear all
       </button>
     </div>
-  );
-}
-
-export function MembersSwitcher({
-  view,
-  buildHref,
-  className,
-}: {
-  view: MembersView;
-  buildHref: (patch?: Record<string, string | undefined>) => string;
-  className?: string;
-}) {
-  return (
-    <nav
-      aria-label="Members page layout"
-      className={cn(
-        "inline-flex items-center gap-0.5 rounded-xl border border-border bg-card p-1 shadow-[0_8px_24px_-20px_rgba(0,0,0,0.5)]",
-        className,
-      )}
-    >
-      {MEMBER_VIEW_OPTIONS.map((option) => {
-        const active = option.value === view;
-        const Icon = VIEW_ICONS[option.value];
-        return (
-          <Link
-            key={option.value}
-            href={buildHref({ view: option.value === "ledger" ? undefined : option.value })}
-            aria-label={option.label}
-            aria-current={active ? "page" : undefined}
-            title={option.hint}
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold transition-colors",
-              active
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:bg-accent hover:text-foreground",
-            )}
-          >
-            <Icon className="size-3.5 shrink-0" />
-            <span className="hidden sm:inline">{option.label}</span>
-            <span className="sm:hidden">{option.short}</span>
-          </Link>
-        );
-      })}
-    </nav>
   );
 }
 

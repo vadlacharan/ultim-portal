@@ -9,8 +9,6 @@ import {
   UserPlus,
   Wallet,
 } from "lucide-react";
-import { MembersSwitcher } from "@/components/portal/members/controls";
-import { MembersDeskVariant } from "@/components/portal/members/desk-variant";
 import { MembersLedgerVariant } from "@/components/portal/members/ledger-variant";
 import { MembersSkeleton } from "@/components/portal/members/members-skeleton";
 import { useMembersUrl } from "@/components/portal/members/use-members-url";
@@ -106,7 +104,6 @@ export default function MembersPage() {
     dues,
     expiring,
     sort: sortParam,
-    view: viewParam,
     buildHref,
     setStatus,
     setFilter,
@@ -507,7 +504,7 @@ export default function MembersPage() {
     void listQuery.reload();
   };
 
-  if (loading && !data) return <MembersSkeleton view={viewParam} />;
+  if (loading && !data) return <MembersSkeleton />;
 
   const actions: MembersActions = {
     setStatus,
@@ -611,7 +608,6 @@ export default function MembersPage() {
     pageSize: PAGE_SIZE,
     q: qParam,
     sort: sortParam,
-    view: viewParam,
     status: statusParam,
     expiring: expiring === "1",
     expiringCount: data?.expiringCount ?? 0,
@@ -627,16 +623,13 @@ export default function MembersPage() {
         title="Members"
         description="Everyone on the roster — check pass status, credits and dues, then open a member profile."
         actions={
-          <>
-            <MembersSwitcher view={viewParam} buildHref={buildHref} />
-            <Button asChild size="sm" className="h-10 px-4">
-              <Link href="/app/activate" aria-label="Activate member">
-                <UserPlus aria-hidden className="size-4" />
-                <span className="sm:hidden">Activate</span>
-                <span className="hidden sm:inline">Activate member</span>
-              </Link>
-            </Button>
-          </>
+          <Button asChild size="sm" className="h-10 px-4">
+            <Link href="/app/activate" aria-label="Activate member">
+              <UserPlus aria-hidden className="size-4" />
+              <span className="sm:hidden">Activate</span>
+              <span className="hidden sm:inline">Activate member</span>
+            </Link>
+          </Button>
         }
       />
 
@@ -658,11 +651,7 @@ export default function MembersPage() {
       )}
 
       {data ? (
-        viewParam === "desk" ? (
-          <MembersDeskVariant model={model} />
-        ) : (
-          <MembersLedgerVariant model={model} />
-        )
+        <MembersLedgerVariant model={model} />
       ) : error ? (
         <div className="flex flex-col items-center rounded-[22px] border border-border bg-card px-6 py-16 text-center shadow-[0_24px_60px_-42px_rgba(0,0,0,0.55)]">
           <AlertTriangle className="size-7 text-destructive" strokeWidth={1.75} />
@@ -682,7 +671,7 @@ export default function MembersPage() {
           </Button>
         </div>
       ) : (
-        <MembersSkeleton view={viewParam} />
+        <MembersSkeleton />
       )}
     </>
   );

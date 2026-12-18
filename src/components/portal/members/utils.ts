@@ -4,7 +4,6 @@ import type {
   MemberRow,
   MemberSort,
   MemberState,
-  MembersView,
 } from "./types";
 
 export const MEMBER_STATE_ORDER: MemberState[] = ["active", "lapsed", "none"];
@@ -81,35 +80,10 @@ export const MEMBER_SORT_OPTIONS: {
   },
 ];
 
-export const MEMBER_VIEW_OPTIONS: {
-  value: MembersView;
-  label: string;
-  short: string;
-  hint: string;
-}[] = [
-  {
-    value: "ledger",
-    label: "Roster ledger",
-    short: "Ledger",
-    hint: "Full-width roster grouped by pass state",
-  },
-  {
-    value: "desk",
-    label: "Member desk",
-    short: "Desk",
-    hint: "Split directory with one member file open",
-  },
-];
-
 const SORT_VALUES = new Set<MemberSort>(MEMBER_SORT_OPTIONS.map((option) => option.value));
-const VIEW_VALUES = new Set<MembersView>(MEMBER_VIEW_OPTIONS.map((option) => option.value));
 
 export function parseMemberSort(value?: string | null): MemberSort {
   return value && SORT_VALUES.has(value as MemberSort) ? (value as MemberSort) : "recent";
-}
-
-export function parseMembersView(value?: string | null): MembersView {
-  return value && VIEW_VALUES.has(value as MembersView) ? (value as MembersView) : "ledger";
 }
 
 export function apiSortFor(sort: MemberSort): string {

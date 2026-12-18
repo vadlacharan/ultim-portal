@@ -2,7 +2,7 @@
 
 import { useCallback } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { parseMemberSort, parseMembersView } from "./utils";
+import { parseMemberSort } from "./utils";
 import type { MemberFilterKey, MemberSort, MemberStatusFilter } from "./types";
 
 function cleanParam(value: string | null): string | undefined {
@@ -19,7 +19,6 @@ export type MembersUrlPatch = {
   expiring?: string;
   q?: string;
   sort?: string;
-  view?: string;
 };
 
 export function useMembersUrl() {
@@ -45,7 +44,6 @@ export function useMembersUrl() {
   const dues = searchParams.get("dues") === "1" ? "1" : undefined;
   const expiring = searchParams.get("expiring") === "1" ? "1" : undefined;
   const sort = parseMemberSort(searchParams.get("sort"));
-  const view = parseMembersView(searchParams.get("view"));
 
   const buildHref = useCallback(
     (patch: MembersUrlPatch = {}) => {
@@ -60,7 +58,8 @@ export function useMembersUrl() {
 
       // Canonicalize defaults so shared URLs stay clean.
       if (params.get("page") === "1") params.delete("page");
-      if (params.get("view") === "ledger") params.delete("view");
+      // The retired Member desk switch is no longer part of the roster URL.
+      params.delete("view");
       if (params.get("sort") === "recent") params.delete("sort");
       if (params.get("status") === "all") params.delete("status");
       if (params.get("status") && !["active", "expired"].includes(params.get("status") ?? "")) {
@@ -70,9 +69,8 @@ export function useMembersUrl() {
       if (params.get("expiring") && params.get("expiring") !== "1") params.delete("expiring");
       if (params.get("plan") && !/^\d+$/.test(params.get("plan") ?? "")) params.delete("plan");
 
-      // Any change to what or how the list is sliced returns to page 1. Switching
-      // layouts keeps the reader on the same page.
-      const resetsPage = keys.some((key) => key !== "page" && key !== "view");
+      // Any change to what or how the list is sliced returns to page 1.
+      const resetsPage = keys.some((key) => key !== "page");
       if (resetsPage && !keys.includes("page")) params.delete("page");
 
       const qs = params.toString();
@@ -161,7 +159,6 @@ export function useMembersUrl() {
     dues,
     expiring,
     sort,
-    view,
     buildHref,
     setStatus,
     setFilter,

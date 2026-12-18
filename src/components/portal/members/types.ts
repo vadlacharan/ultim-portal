@@ -3,8 +3,6 @@ import type { MembershipPlan, PayloadUser } from "@/lib/api";
 
 export type MemberState = "active" | "lapsed" | "none";
 
-export type MembersView = "ledger" | "desk";
-
 export type MemberSort = "recent" | "oldest" | "name-asc" | "name-desc";
 
 export type MemberFilterKey = "plan" | "activity" | "dues";
@@ -111,7 +109,6 @@ export type MembersModel = {
   pageSize: number;
   q: string;
   sort: MemberSort;
-  view: MembersView;
   status: MemberStatusFilter | undefined;
   /** True when the "Expiring this week" quick filter is on. */
   expiring: boolean;
