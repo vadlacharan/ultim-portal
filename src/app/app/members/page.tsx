@@ -50,9 +50,26 @@ const EMPTY_OVERVIEW: MembersOverview = {
   totalMembers: 0,
   activeMembers: 0,
   noActiveMembers: 0,
-  membersWithDues: 0,
-  creditsLeft: 0,
-  outstandingDues: 0,
+};
+
+/** Filter/page-independent roster data, fetched once and reused for every list query. */
+type MembersAggregate = {
+  plans: MembershipPlan[];
+  plansById: Map<number, MembershipPlan>;
+  plansByActivity: Map<string, Set<number>>;
+  memberships: MembershipDoc[];
+  paymentsByMember: Map<number, TransactionDoc[]>;
+  allIds: Set<number>;
+  activeIds: Set<number>;
+  expiringIds: Set<number>;
+  duesIds: Set<number>;
+  planMemberSets: Map<number, Set<number>>;
+  activityMemberSets: Map<string, Set<number>>;
+  totalMembers: number;
+  noActiveMembers: number;
+  isAdmin: boolean;
+  nowMs: number;
+  nowIso: string;
 };
 
 const idOf = (value: number | { id: number } | null | undefined): number | null => {
@@ -101,101 +118,163 @@ export default function MembersPage() {
     removeChip,
   } = useMembersUrl();
 
-  const { data, loading, error, user, reload } = usePortalQuery(
-    async ({ user, token }) => {
-      const scope = tenantScope(user);
-      const isAdmin = user.role === "admin";
-      const nowMs = Date.now();
-      const now = new Date(nowMs).toISOString();
+  // 1) Roster-wide aggregate data. It does not depend on filters, sort, search
+  //    or page, so paging/filtering reuses it instead of refetching every
+  //    membership and transaction again.
+  const aggregateQuery = usePortalQuery<MembersAggregate>(async ({ user, token }) => {
+    const scope = tenantScope(user);
+    const isAdmin = user.role === "admin";
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
-      const [memberships, plansRes, allPayments, adminMemberTotal] = await Promise.all([
-        fetchAll<MembershipDoc>(
-          "memberships",
-          { where: scope, depth: 1, sort: "-createdAt" },
-          token,
-          20,
+    const [memberships, plansRes, allPayments, adminMemberTotal] = await Promise.all([
+      fetchAll<MembershipDoc>(
+        "memberships",
+        {
+          where: scope,
+          depth: 0,
+          sort: "-createdAt",
+        },
+        token,
+        20,
+      ),
+      payload.list<MembershipPlan>(
+        "membership-plans",
+        {
+          where: scope ?? undefined,
+          limit: 100,
+          depth: 0,
+          sort: "planName",
+        },
+        token,
+      ),
+      fetchAll<TransactionDoc>(
+        "transactions",
+        {
+          where: scope,
+          depth: 0,
+        },
+        token,
+        20,
+      ),
+      isAdmin
+        ? countDocs(
+            "users",
+            { where: { field: "role", op: "equals", value: "member" } },
+            token,
+          )
+        : Promise.resolve(0),
+    ]);
+
+    const plans = plansRes.docs ?? [];
+    const plansById = new Map<number, MembershipPlan>();
+    const plansByActivity = new Map<string, Set<number>>();
+    const planActivities = new Map<number, string[]>();
+
+    for (const plan of plans) {
+      plansById.set(plan.id, plan);
+      const activities = Array.from(
+        new Set(
+          (plan.supportedActivities ?? [])
+            .map((activity) => String(activity).trim().toLowerCase())
+            .filter(Boolean),
         ),
-        payload.list<MembershipPlan>(
-          "membership-plans",
-          { where: scope ?? undefined, limit: 100, depth: 0, sort: "planName" },
-          token,
-        ),
-        fetchAll<TransactionDoc>("transactions", { where: scope, depth: 0 }, token, 20),
-        isAdmin
-          ? countDocs(
-              "users",
-              { where: { field: "role", op: "equals", value: "member" } },
-              token,
-            )
-          : Promise.resolve(0),
-      ]);
+      );
+      planActivities.set(plan.id, activities);
+      for (const activityKey of activities) {
+        addToSetMap(plansByActivity, activityKey, plan.id);
+      }
+    }
 
-      const plans = plansRes.docs ?? [];
-      const plansById = new Map<number, MembershipPlan>();
-      const plansByActivity = new Map<string, Set<number>>();
-      const planActivities = new Map<number, string[]>();
+    const paymentsByMember = new Map<number, TransactionDoc[]>();
+    for (const payment of allPayments) {
+      const memberId = idOf(payment.member);
+      if (!memberId) continue;
+      if (!paymentsByMember.has(memberId)) paymentsByMember.set(memberId, []);
+      paymentsByMember.get(memberId)!.push(payment);
+    }
 
-      for (const plan of plans) {
-        plansById.set(plan.id, plan);
-        const activities = Array.from(
-          new Set(
-            (plan.supportedActivities ?? [])
-              .map((activity) => String(activity).trim().toLowerCase())
-              .filter(Boolean),
-          ),
-        );
-        planActivities.set(plan.id, activities);
-        for (const activityKey of activities) {
-          addToSetMap(plansByActivity, activityKey, plan.id);
+    const allIds = new Set<number>();
+    const activeIds = new Set<number>();
+    const expiringIds = new Set<number>();
+    const duesIds = new Set<number>();
+    const planMemberSets = new Map<number, Set<number>>();
+    const activityMemberSets = new Map<string, Set<number>>();
+
+    for (const rawPass of memberships) {
+      const memberId = idOf(rawPass.member);
+      if (!memberId) continue;
+
+      const plan = planForMembership(rawPass, plansById);
+      const planIdForPass = plan?.id ?? idOf(rawPass.membershipPlan);
+      const passPayments = paymentsByMember.get(memberId) ?? [];
+      const due = computePassDue(
+        plan ? { ...rawPass, membershipPlan: plan } : rawPass,
+        passPayments,
+      );
+
+      allIds.add(memberId);
+      if (isActivePass(rawPass, nowIso)) {
+        activeIds.add(memberId);
+        if (isExpiringSoon(rawPass.endDate, nowMs)) expiringIds.add(memberId);
+      }
+      if (due > 0) duesIds.add(memberId);
+      if (planIdForPass) {
+        addToSetMap(planMemberSets, planIdForPass, memberId);
+        for (const activityKey of planActivities.get(planIdForPass) ?? []) {
+          addToSetMap(activityMemberSets, activityKey, memberId);
         }
       }
+    }
 
-      const memberPayments = new Map<number, TransactionDoc[]>();
-      for (const payment of allPayments) {
-        const memberId = idOf(payment.member);
-        if (!memberId) continue;
-        if (!memberPayments.has(memberId)) memberPayments.set(memberId, []);
-        memberPayments.get(memberId)!.push(payment);
-      }
+    const totalMembers = isAdmin ? adminMemberTotal : allIds.size;
+    const noActiveMembers = Math.max(0, totalMembers - activeIds.size);
 
-      const allIds = new Set<number>();
-      const activeIds = new Set<number>();
-      const expiringIds = new Set<number>();
-      const duesIds = new Set<number>();
-      const planMemberSets = new Map<number, Set<number>>();
-      const activityMemberSets = new Map<string, Set<number>>();
-      let activeCredits = 0;
-      let outstandingDues = 0;
+    return {
+      plans,
+      plansById,
+      plansByActivity,
+      memberships,
+      paymentsByMember,
+      allIds,
+      activeIds,
+      expiringIds,
+      duesIds,
+      planMemberSets,
+      activityMemberSets,
+      totalMembers,
+      noActiveMembers,
+      isAdmin,
+      nowMs,
+      nowIso,
+    } satisfies MembersAggregate;
+  }, []);
 
-      for (const rawPass of memberships) {
-        const memberId = idOf(rawPass.member);
-        if (!memberId) continue;
+  // 2) Page of members for the current filters/search/sort — one light users
+  //    request; rows are assembled from the aggregate already in memory.
+  const listQuery = usePortalQuery(
+    async ({ token }) => {
+      const aggregate = aggregateQuery.data;
+      if (!aggregate) return null;
 
-        const plan = planForMembership(rawPass, plansById);
-        const planIdForPass = plan?.id ?? idOf(rawPass.membershipPlan);
-        const passPayments = memberPayments.get(memberId) ?? [];
-        const due = computePassDue(
-          plan ? { ...rawPass, membershipPlan: plan } : rawPass,
-          passPayments,
-        );
-
-        allIds.add(memberId);
-        if (isActivePass(rawPass, now)) {
-          activeIds.add(memberId);
-          activeCredits += Number(rawPass.availableCredits ?? 0);
-          if (isExpiringSoon(rawPass.endDate, nowMs)) expiringIds.add(memberId);
-        }
-        if (due > 0) {
-          duesIds.add(memberId);
-          outstandingDues += due;
-        }
-        if (planIdForPass) {
-          addToSetMap(planMemberSets, planIdForPass, memberId);
-          for (const activityKey of planActivities.get(planIdForPass) ?? []) {
-            addToSetMap(activityMemberSets, activityKey, memberId);
-          }
-        }
-      }
+      const {
+        plans,
+        plansById,
+        plansByActivity,
+        memberships,
+        paymentsByMember,
+        allIds,
+        activeIds,
+        expiringIds,
+        duesIds,
+        planMemberSets,
+        activityMemberSets,
+        totalMembers,
+        noActiveMembers,
+        isAdmin,
+        nowMs,
+        nowIso,
+      } = aggregate;
 
       const planFilterId = planParam ? Number(planParam) : null;
       const activityFilter = activity ? activity.toLowerCase() : null;
@@ -208,9 +287,6 @@ export default function MembersPage() {
       }
       if (dues === "1") positiveFilterSets.push(duesIds);
       if (expiring === "1") positiveFilterSets.push(expiringIds);
-
-      const totalMembers = isAdmin ? adminMemberTotal : allIds.size;
-      const noActiveMembers = Math.max(0, totalMembers - activeIds.size);
 
       let effectiveIds: number[] | undefined;
       let excludedIds: number[] | undefined;
@@ -278,41 +354,13 @@ export default function MembersPage() {
           )
         : { docs: [] as PayloadUser[], totalDocs: 0, totalPages: 1, page };
 
-      const pageIds = members.docs.map((member) => member.id);
-      const pageScope = combineWhere({ field: "member", op: "in", value: pageIds }, scope);
-
-      const [pageMemberships, pageTransactions] = await Promise.all([
-        pageIds.length
-          ? fetchAll<MembershipDoc>(
-              "memberships",
-              { where: pageScope, depth: 2, sort: "-createdAt" },
-              token,
-              5,
-            )
-          : Promise.resolve([] as MembershipDoc[]),
-        pageIds.length
-          ? fetchAll<TransactionDoc>(
-              "transactions",
-              { where: pageScope, depth: 0 },
-              token,
-              5,
-            )
-          : Promise.resolve([] as TransactionDoc[]),
-      ]);
-
+      const pageIds = new Set(members.docs.map((member) => member.id));
       const pagePassesByMember = new Map<number, MembershipDoc[]>();
-      for (const pass of pageMemberships) {
+      for (const pass of memberships) {
         const memberId = idOf(pass.member);
-        if (!memberId) continue;
+        if (!memberId || !pageIds.has(memberId)) continue;
         if (!pagePassesByMember.has(memberId)) pagePassesByMember.set(memberId, []);
         pagePassesByMember.get(memberId)!.push(pass);
-      }
-      const pagePaymentsByMember = new Map<number, TransactionDoc[]>();
-      for (const payment of pageTransactions) {
-        const memberId = idOf(payment.member);
-        if (!memberId) continue;
-        if (!pagePaymentsByMember.has(memberId)) pagePaymentsByMember.set(memberId, []);
-        pagePaymentsByMember.get(memberId)!.push(payment);
       }
 
       const rows: MemberRow[] = members.docs.map((member) => {
@@ -321,7 +369,7 @@ export default function MembersPage() {
           const bt = new Date(b.createdAt ?? 0).getTime();
           return bt - at || b.id - a.id;
         });
-        const memberTxs = pagePaymentsByMember.get(member.id) ?? [];
+        const memberTxs = paymentsByMember.get(member.id) ?? [];
 
         const passes: MemberPassSummary[] = rawPasses.map((rawPass) => {
           const plan = planForMembership(rawPass, plansById);
@@ -358,7 +406,7 @@ export default function MembersPage() {
             planId: resolvedPlanId,
             startDate: rawPass.startDate ?? null,
             endDate,
-            isActive: isActivePass(rawPass, now),
+            isActive: isActivePass(rawPass, nowIso),
             creditsLeft: Number(rawPass.availableCredits ?? 0),
             creditsGranted,
             paid,
@@ -371,7 +419,6 @@ export default function MembersPage() {
         const primaryPass = activePassList[0] ?? passes[0] ?? null;
         const state: MemberState =
           activePassList.length > 0 ? "active" : passes.length > 0 ? "lapsed" : "none";
-        const credits = activePassList.reduce((sum, pass) => sum + pass.creditsLeft, 0);
         const paid = memberTxs.reduce((sum, tx) => sum + Number(tx.transactionAmount ?? 0), 0);
         const dues = passes.reduce((sum, pass) => sum + pass.due, 0);
 
@@ -404,7 +451,7 @@ export default function MembersPage() {
           state,
           activePasses: activePassList.length,
           passesCount: passes.length,
-          credits,
+          credits: activePassList.reduce((sum, pass) => sum + pass.creditsLeft, 0),
           paid,
           dues,
           passes,
@@ -429,9 +476,6 @@ export default function MembersPage() {
           totalMembers,
           activeMembers: activeIds.size,
           noActiveMembers,
-          membersWithDues: duesIds.size,
-          creditsLeft: activeCredits,
-          outstandingDues,
         } satisfies MembersOverview,
         statusCounts: {
           all: totalMembers,
@@ -448,8 +492,20 @@ export default function MembersPage() {
         nowMs,
       };
     },
-    [page, statusParam, qParam, planId, activity, dues, expiring, sortParam],
+    [aggregateQuery.data, page, statusParam, qParam, planId, activity, dues, expiring, sortParam],
   );
+
+  const data = listQuery.data;
+  const loading =
+    aggregateQuery.loading ||
+    listQuery.loading ||
+    (aggregateQuery.data != null && listQuery.data == null && !listQuery.error);
+  const error = aggregateQuery.error ?? listQuery.error;
+  const user = aggregateQuery.user ?? listQuery.user;
+  const reload = () => {
+    void aggregateQuery.reload();
+    void listQuery.reload();
+  };
 
   if (loading && !data) return <MembersSkeleton view={viewParam} />;
 

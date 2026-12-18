@@ -55,9 +55,6 @@ export type MembersOverview = {
   totalMembers: number;
   activeMembers: number;
   noActiveMembers: number;
-  membersWithDues: number;
-  creditsLeft: number;
-  outstandingDues: number;
 };
 
 export type MemberStatusCounts = {

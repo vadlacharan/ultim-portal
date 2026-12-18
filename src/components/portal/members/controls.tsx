@@ -26,7 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { formatINR, formatNumber } from "@/lib/format";
+import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
   MEMBER_SORT_OPTIONS,
@@ -677,70 +677,32 @@ export function RosterSummaryStrip({ overview }: { overview: MembersOverview }) 
       label: "Members",
       value: formatNumber(overview.totalMembers),
       dot: null as string | null,
-      labelClass: "text-muted-foreground",
-      valueClass: "text-foreground",
     },
     {
       key: "active",
       label: "Active pass",
       value: formatNumber(overview.activeMembers),
       dot: STATE_META.active.dot,
-      labelClass: "text-muted-foreground",
-      valueClass: "text-foreground",
     },
     {
       key: "inactive",
       label: "No active",
       value: formatNumber(overview.noActiveMembers),
       dot: "bg-muted-foreground/55",
-      labelClass: "text-muted-foreground",
-      valueClass: "text-foreground",
-    },
-    {
-      key: "credits",
-      label: "Active credits",
-      value: formatNumber(overview.creditsLeft),
-      dot: null as string | null,
-      labelClass: "text-muted-foreground",
-      valueClass: "text-foreground",
-    },
-    {
-      key: "dues",
-      label: "Outstanding",
-      value: formatINR(overview.outstandingDues),
-      dot: overview.outstandingDues > 0 ? "bg-gold" : null,
-      labelClass: "text-muted-foreground",
-      valueClass: overview.outstandingDues > 0 ? "text-gold" : "text-foreground",
     },
   ];
 
   return (
-    <dl className="grid grid-cols-2 gap-px bg-border sm:grid-cols-5">
-      {cells.map((cell, index) => (
-        <div
-          key={cell.key}
-          className={cn(
-            "min-w-0 bg-card px-4 py-4 sm:px-5",
-            index === cells.length - 1 && "col-span-2 sm:col-span-1",
-          )}
-        >
-          <dt
-            className={cn(
-              "flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em]",
-              cell.labelClass,
-            )}
-          >
+    <dl className="grid grid-cols-3 gap-px bg-border">
+      {cells.map((cell) => (
+        <div key={cell.key} className="min-w-0 bg-card px-4 py-4 sm:px-5">
+          <dt className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em] text-muted-foreground">
             {cell.dot && (
               <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", cell.dot)} />
             )}
             {cell.label}
           </dt>
-          <dd
-            className={cn(
-              "arena-numeral mt-1.5 text-[30px] font-semibold leading-none tabular-nums sm:text-[34px]",
-              cell.valueClass,
-            )}
-          >
+          <dd className="arena-numeral mt-1.5 text-[30px] font-semibold leading-none tabular-nums text-foreground sm:text-[34px]">
             {cell.value}
           </dd>
         </div>
